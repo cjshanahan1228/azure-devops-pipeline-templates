@@ -1,0 +1,59 @@
+# examples/consuming-pipeline.yml
+#
+# EXAMPLE: How a downstream project consumes this template library
+#
+# This file demonstrates:
+# - Referencing the template repository with versioning (tags)
+# - Using the governance extends template
+# - WIF / OIDC service connection pattern (passwordless)
+# - Passing parameters to control behavior
+
+trigger:
+  branches:
+    include:
+    - main
+  paths:
+    exclude:
+    - README.md
+    - docs/**
+
+# Optional: Pull request validation
+pr:
+  branches:
+    include:
+    - main
+
+resources:
+  repositories:
+  - repository: pipelineTemplates
+    type: github
+    name: YOUR_GITHUB_ORG/azure-devops-pipeline-templates
+    ref: refs/tags/v1.0.0          # Pin to a specific version of the template library
+
+variables:
+- group: 'my-app-variable-group'   # Contains non-secret config
+- name: 'azureSubscription'
+  value: 'My-Azure-Subscription'   # Name of your Azure service connection (ideally WIF-enabled)
+
+extends:
+  template: templates/governance/pipeline-extends-base.yml@pipelineTemplates
+  parameters:
+    appName: 'my-dotnet-minimal-api'
+    deployTarget: 'containerApps'     # Primary target. Change to 'azureAppService' for IIS/Windows hosting
+    deployToDevelopment: true
+    deployToStaging: true
+    deployToProduction: true
+
+    # Security & Supply Chain
+    runSecurityScan: true
+    generateSbom: true
+    imageDigestPinning: true
+
+    # Authentication
+    useWorkloadIdentity: true         # Set to false only if using classic service principal with secret
+
+    # Example of passing extra parameters down to sub-templates if needed
+    # buildExtraParameters:
+    #   dotnetVersion: '8.0.x'
+    # deployExtraParameters:
+    #   containerAppEnvironment: 'cae-prod-eastus'

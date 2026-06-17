@@ -1,0 +1,204 @@
+# templates/ci/build-and-test-template.yml
+#
+# BUILD & TEST TEMPLATE (Job Template)
+# Reusable CI job focused on .NET 8 (first-class support) with strong caching,
+# test reporting, and clean artifact output ready for containerization.
+#
+# Called from the governance extends template.
+# Designed to be language-extensible in the future via parameters/strategy.
+#
+# Key production practices demonstrated:
+# - Deterministic builds (no-restore + no-build where possible)
+# - NuGet + .NET caching for speed
+# - Test result publishing with VSTest TRX
+# - Clean publish output staged for downstream container/security stages
+# - Parameter-driven for reusability across projects
+# - WIF-aware (no secrets in build itself)
+
+parameters:
+  # === CORE ===
+  - name: appName
+    type: string
+    displayName: 'Application Name (used in display names and paths)'
+
+  - name: dotnetVersion
+    type: string
+    default: '8.0.x'
+    displayName: '.NET SDK Version'
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+    values:
+      - Release
+      - Debug
+
+  - name: useWorkloadIdentity
+    type: boolean
+    default: true
+    displayName: 'Pipeline uses WIF/OIDC (informational for future secret handling)'
+
+  # === PROJECT DISCOVERY ===
+  - name: solutionOrProject
+    type: string
+    default: '**/*.sln'
+    displayName: 'Path to .sln or *.csproj (supports wildcards)'
+
+  - name: testProjects
+    type: string
+    default: '**/*[Tt]est*.csproj'
+    displayName: 'Test project glob pattern'
+
+  # === OUTPUT CONTROL ===
+  - name: publishArtifactName
+    type: string
+    default: 'app-publish'
+    displayName: 'Name of the published artifact for downstream stages'
+
+  # === EXTENSIBILITY ===
+  - name: extraBuildArguments
+    type: string
+    default: ''
+    displayName: 'Extra arguments passed to dotnet build'
+
+  - name: extraPublishArguments
+    type: string
+    default: '--self-contained false'
+    displayName: 'Extra arguments for dotnet publish (e.g. --runtime linux-x64)'
+
+jobs:
+- job: BuildAndTest
+  displayName: '🔨 Build & Test - ${{ parameters.appName }}'
+  pool:
+    vmImage: 'ubuntu-latest'   # Linux agent (primary for Container Apps). Can be parameterized later for Windows.
+  variables:
+    - name: DOTNET_SKIP_FIRST_TIME_EXPERIENCE
+      value: 'true'
+    - name: DOTNET_CLI_TELEMETRY_OPTOUT
+      value: 'true'
+    - name: NUGET_PACKAGES
+      value: $(Pipeline.Workspace)/.nuget/packages
+
+  steps:
+  # ---------------------------------------------------------------------------
+  # 1. .NET SDK + Caching (Performance at scale)
+  # ---------------------------------------------------------------------------
+  - task: UseDotNet@2
+    displayName: 'Use .NET SDK ${{ parameters.dotnetVersion }}'
+    inputs:
+      version: ${{ parameters.dotnetVersion }}
+      includePreviewVersions: false
+
+  # NuGet / .NET package caching - dramatically speeds up subsequent runs
+  - task: Cache@2
+    displayName: 'Cache NuGet packages'
+    inputs:
+      key: 'nuget | "$(Agent.OS)" | ${{ parameters.solutionOrProject }} | **/packages.lock.json,!**/bin/**,!**/obj/**'
+      restoreKeys: |
+        nuget | "$(Agent.OS)" | ${{ parameters.solutionOrProject }}
+        nuget | "$(Agent.OS)"
+      path: $(NUGET_PACKAGES)
+      cacheHitVar: 'NUGET_CACHE_HIT'
+
+  # Optional: Cache for dotnet tools / global tools if used
+  - task: Cache@2
+    displayName: 'Cache .NET tools'
+    inputs:
+      key: 'dotnet-tools | "$(Agent.OS)" | .config/dotnet-tools.json'
+      restoreKeys: |
+        dotnet-tools | "$(Agent.OS)"
+      path: $(Agent.ToolsDirectory)/dotnet-tools
+
+  # ---------------------------------------------------------------------------
+  # 2. Restore
+  # ---------------------------------------------------------------------------
+  - task: DotNetCoreCLI@2
+    displayName: 'dotnet restore'
+    inputs:
+      command: 'restore'
+      projects: ${{ parameters.solutionOrProject }}
+      arguments: '--locked-mode'   # Enforces reproducible builds when lock file exists
+      feedsToUse: 'select'
+      vstsFeed: ''   # Add private feed here if needed via parameters in future
+
+  # ---------------------------------------------------------------------------
+  # 3. Build
+  # ---------------------------------------------------------------------------
+  - task: DotNetCoreCLI@2
+    displayName: 'dotnet build (${{ parameters.buildConfiguration }})'
+    inputs:
+      command: 'build'
+      projects: ${{ parameters.solutionOrProject }}
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --no-restore
+        ${{ parameters.extraBuildArguments }}
+
+  # ---------------------------------------------------------------------------
+  # 4. Test (with results publishing)
+  # ---------------------------------------------------------------------------
+  - task: DotNetCoreCLI@2
+    displayName: 'dotnet test'
+    inputs:
+      command: 'test'
+      projects: ${{ parameters.testProjects }}
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --no-build
+        --logger "trx;LogFileName=test-results.trx"
+        --results-directory $(Common.TestResultsDirectory)
+      publishWebProjects: false
+    continueOnError: true   # Allow pipeline to continue so we can publish results even on test failure
+
+  - task: PublishTestResults@2
+    displayName: 'Publish Test Results'
+    condition: succeededOrFailed()
+    inputs:
+      testRunner: VSTest
+      testResultsFiles: '**/*.trx'
+      searchFolder: '$(Common.TestResultsDirectory)'
+      mergeTestResults: true
+      testRunTitle: '${{ parameters.appName }} - .NET Tests (${{ parameters.buildConfiguration }})'
+      publishRunAttachments: true
+
+  # ---------------------------------------------------------------------------
+  # 5. Publish (clean output ready for container or App Service deploy)
+  # ---------------------------------------------------------------------------
+  - task: DotNetCoreCLI@2
+    displayName: 'dotnet publish'
+    inputs:
+      command: 'publish'
+      projects: ${{ parameters.solutionOrProject }}
+      publishWebProjects: false
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --output $(Build.ArtifactStagingDirectory)/app
+        --no-build
+        ${{ parameters.extraPublishArguments }}
+      zipAfterPublish: false   # We handle zipping/packaging in deploy stage if needed
+
+  # Publish the compiled/published application as a pipeline artifact
+  # Downstream stages (security, containerize, deploy) will download this
+  - publish: $(Build.ArtifactStagingDirectory)/app
+    displayName: 'Publish Application Artifact'
+    artifact: ${{ parameters.publishArtifactName }}
+
+  # Optional: Publish build metadata (useful for SBOM / traceability)
+  - script: |
+      echo "appName=${{ parameters.appName }}" > $(Build.ArtifactStagingDirectory)/build-info.txt
+      echo "buildId=$(Build.BuildId)" >> $(Build.ArtifactStagingDirectory)/build-info.txt
+      echo "sourceVersion=$(Build.SourceVersion)" >> $(Build.ArtifactStagingDirectory)/build-info.txt
+      echo "buildConfiguration=${{ parameters.buildConfiguration }}" >> $(Build.ArtifactStagingDirectory)/build-info.txt
+      date >> $(Build.ArtifactStagingDirectory)/build-info.txt
+    displayName: 'Generate build metadata'
+
+  - publish: $(Build.ArtifactStagingDirectory)/build-info.txt
+    displayName: 'Publish Build Metadata'
+    artifact: build-metadata
+
+  # ---------------------------------------------------------------------------
+  # Future extension points (commented for clarity)
+  # ---------------------------------------------------------------------------
+  # - If we add SonarQube / CodeQL later, insert here as a separate job or step
+  # - For multi-project solutions, we can add a matrix strategy parameter
+  # - Windows agent support can be added by parameterizing vmImage

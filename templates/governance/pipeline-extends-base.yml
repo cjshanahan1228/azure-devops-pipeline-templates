@@ -1,0 +1,200 @@
+# templates/governance/pipeline-extends-base.yml
+#
+# GOVERNANCE / EXTENDS BASE TEMPLATE
+# This is the single source of truth for pipeline structure and security guardrails.
+# 
+# Consuming pipelines MUST extend this template (recommended pattern for scale & security).
+# It enforces consistent stages, approval boundaries, and wires in all other reusable templates.
+#
+# Benefits this demonstrates to hiring managers:
+# - Centralized governance without copy-paste
+# - Security by design (extends + required template approvals possible)
+# - Flexible yet controlled via parameters
+# - Clear separation: governance vs implementation
+#
+# Usage in a consuming pipeline:
+#   resources:
+#     repositories:
+#     - repository: pipelineTemplates
+#       type: github
+#       name: <your-org>/azure-devops-pipeline-templates
+#       ref: refs/tags/v1.2.0   # <--- Template library versioning in action
+#
+#   extends:
+#     template: templates/governance/pipeline-extends-base.yml@pipelineTemplates
+#     parameters:
+#       appName: 'my-dotnet-api'
+#       deployTarget: 'containerApps'   # or 'azureAppService'
+#       runSecurityScan: true
+#       generateSbom: true
+#       imageDigestPinning: true
+
+parameters:
+  # === REQUIRED ===
+  - name: appName
+    type: string
+    displayName: 'Application / Service Name'
+
+  # === DEPLOYMENT TARGET ===
+  - name: deployTarget
+    type: string
+    default: 'containerApps'
+    values:
+      - containerApps          # Primary: Modern Linux containers on Azure Container Apps
+      - azureAppService        # Secondary: Azure App Service (Windows) for IIS/.NET hosting
+
+  # === ENVIRONMENT CONTROL ===
+  - name: deployToDevelopment
+    type: boolean
+    default: true
+  - name: deployToStaging
+    type: boolean
+    default: true
+  - name: deployToProduction
+    type: boolean
+    default: true
+
+  # === FEATURE FLAGS (Security & Supply Chain) ===
+  - name: runSecurityScan
+    type: boolean
+    default: true
+    displayName: 'Run container vulnerability scan'
+
+  - name: generateSbom
+    type: boolean
+    default: true
+    displayName: 'Generate SBOM (Software Bill of Materials)'
+
+  - name: imageDigestPinning
+    type: boolean
+    default: true
+    displayName: 'Pin deployments to image digest (immutable deploys)'
+
+  # === WIF / OIDC (Passwordless auth) ===
+  # Set to true if your Azure service connections use Workload Identity Federation
+  - name: useWorkloadIdentity
+    type: boolean
+    default: true
+
+  # === PASS-THROUGH PARAMETERS ===
+  # Allows callers to inject extra config into sub-templates without changing this base
+  - name: buildExtraParameters
+    type: object
+    default: {}
+
+  - name: securityExtraParameters
+    type: object
+    default: {}
+
+  - name: deployExtraParameters
+    type: object
+    default: {}
+
+# =============================================================================
+# PIPELINE STAGES
+# =============================================================================
+
+stages:
+# -----------------------------------------------------------------------------
+# 1. BUILD & TEST (CI)
+# -----------------------------------------------------------------------------
+- stage: BuildAndTest
+  displayName: '🔨 Build & Test'
+  jobs:
+  - template: ../ci/build-and-test-template.yml
+    parameters:
+      appName: ${{ parameters.appName }}
+      useWorkloadIdentity: ${{ parameters.useWorkloadIdentity }}
+      ${{ if ne(length(parameters.buildExtraParameters), 0) }}:
+        ${{ each param in parameters.buildExtraParameters }}:
+          ${{ param.key }}: ${{ param.value }}
+
+# -----------------------------------------------------------------------------
+# 2. CONTAINERIZE + SECURITY + SBOM (Supply Chain Security)
+# -----------------------------------------------------------------------------
+- stage: ContainerizeAndSecure
+  displayName: '🔒 Containerize & Security'
+  dependsOn: BuildAndTest
+  condition: succeeded()
+  jobs:
+  - template: ../security/sbom-and-scan-template.yml
+    parameters:
+      appName: ${{ parameters.appName }}
+      deployTarget: ${{ parameters.deployTarget }}
+      generateSbom: ${{ parameters.generateSbom }}
+      runContainerScan: ${{ parameters.runSecurityScan }}
+      imageDigestPinning: ${{ parameters.imageDigestPinning }}
+      useWorkloadIdentity: ${{ parameters.useWorkloadIdentity }}
+      ${{ if ne(length(parameters.securityExtraParameters), 0) }}:
+        ${{ each param in parameters.securityExtraParameters }}:
+          ${{ param.key }}: ${{ param.value }}
+
+# -----------------------------------------------------------------------------
+# 3. DEPLOY TO DEVELOPMENT
+# -----------------------------------------------------------------------------
+- stage: DeployDevelopment
+  displayName: '🚀 Deploy to Development'
+  dependsOn: ContainerizeAndSecure
+  condition: and(succeeded(), eq(${{ parameters.deployToDevelopment }}, true))
+  jobs:
+  - template: ../cd/deploy-template.yml
+    parameters:
+      environmentName: 'Development'
+      deployTarget: ${{ parameters.deployTarget }}
+      appName: ${{ parameters.appName }}
+      useWorkloadIdentity: ${{ parameters.useWorkloadIdentity }}
+      ${{ if ne(length(parameters.deployExtraParameters), 0) }}:
+        ${{ each param in parameters.deployExtraParameters }}:
+          ${{ param.key }}: ${{ param.value }}
+
+# -----------------------------------------------------------------------------
+# 4. DEPLOY TO STAGING (with approval gate recommended)
+# -----------------------------------------------------------------------------
+- stage: DeployStaging
+  displayName: '🚀 Deploy to Staging'
+  dependsOn: DeployDevelopment
+  condition: and(succeeded(), eq(${{ parameters.deployToStaging }}, true))
+  jobs:
+  - template: ../cd/deploy-template.yml
+    parameters:
+      environmentName: 'Staging'
+      deployTarget: ${{ parameters.deployTarget }}
+      appName: ${{ parameters.appName }}
+      useWorkloadIdentity: ${{ parameters.useWorkloadIdentity }}
+      ${{ if ne(length(parameters.deployExtraParameters), 0) }}:
+        ${{ each param in parameters.deployExtraParameters }}:
+          ${{ param.key }}: ${{ param.value }}
+  # Note: Configure manual approval + checks on the 'Staging' Environment resource in Azure DevOps
+
+# -----------------------------------------------------------------------------
+# 5. DEPLOY TO PRODUCTION (strongest gates)
+# -----------------------------------------------------------------------------
+- stage: DeployProduction
+  displayName: '🚀 Deploy to Production'
+  dependsOn: DeployStaging
+  condition: and(succeeded(), eq(${{ parameters.deployToProduction }}, true))
+  jobs:
+  - template: ../cd/deploy-template.yml
+    parameters:
+      environmentName: 'Production'
+      deployTarget: ${{ parameters.deployTarget }}
+      appName: ${{ parameters.appName }}
+      useWorkloadIdentity: ${{ parameters.useWorkloadIdentity }}
+      ${{ if ne(length(parameters.deployExtraParameters), 0) }}:
+        ${{ each param in parameters.deployExtraParameters }}:
+          ${{ param.key }}: ${{ param.value }}
+  # Note: Configure manual approval, branch policy checks, and any required work item queries
+  # on the 'Production' Environment in Azure DevOps for full governance
+
+# =============================================================================
+# END OF GOVERNANCE TEMPLATE
+# =============================================================================
+# This template is intentionally lightweight on implementation details.
+# All real work lives in the included ci/, security/, and cd/ templates.
+# This makes the library easy to maintain and extend.
+#
+# Recommended next improvements (Phase 2):
+# - Add matrix strategy support for multi-arch or multi-framework builds
+# - Integrate Azure Policy / OPA checks
+# - Add post-deployment smoke tests / health checks as a reusable job template
+# - Support for Helm + AKS (deferred per current scope)

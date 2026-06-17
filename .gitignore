@@ -1,0 +1,43 @@
+# Azure DevOps Pipeline Templates - .gitignore
+
+# Build outputs
+bin/
+obj/
+out/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Docker
+**/Dockerfile.*
+!**/Dockerfile
+
+# IDE / Editor
+.vscode/
+.idea/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Azure DevOps / temp
+*.log
+*.tmp
+.env
+.env.*
+
+# Secrets (never commit)
+*.pfx
+*.pem
+secrets/
+*secret*
+*credential*
+
+# Generated SBOM / reports (optional - decide per team)
+sbom.json
+*.spdx.json
+trivy-report.json
