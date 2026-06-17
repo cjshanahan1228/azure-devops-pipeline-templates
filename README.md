@@ -21,19 +21,19 @@ Hiring managers should see: *"This engineer understands how to build pipelines t
 
 ---
 
-## Current Scope (MVP)
+## Current Scope (MVP) - Core Complete
 
 | Area                    | Status      | Notes |
 |-------------------------|-------------|-------|
-| **Governance (extends)** | ✅ Complete | `pipeline-extends-base.yml` — the skeleton everything hangs off |
-| **Build & Test**        | In Progress | .NET 8 first-class (minimal API sample) |
-| **Security + SBOM**     | Planned     | Container scanning + SBOM generation + digest pinning |
-| **Deploy**              | Planned     | Primary: **Azure Container Apps**<br>Secondary: **Azure App Service** (IIS / Windows hosting) |
+| **Governance (extends)** | ✅ Complete | `pipeline-extends-base.yml` — enforces structure + security |
+| **Build & Test**        | ✅ Complete | .NET 8 with caching, test reporting, clean publish artifact |
+| **Security + SBOM**     | ✅ Complete | syft SBOM + Trivy scanning + digest pinning metadata |
+| **Deploy**              | ✅ Complete | Multi-target: **Container Apps** (primary) + **Azure App Service** (IIS) |
 | **WIF / OIDC**          | Designed-in | Passwordless service connections throughout |
 | **Template Versioning** | Designed-in | Consumers pin via `ref: refs/tags/vX.Y.Z` |
 | **AKS / Helm**          | Deferred    | Future extension |
 
-**Sample Application**: .NET 8 Minimal API (containerized) included for end-to-end demonstration.
+**Sample Application**: .NET 8 Minimal API (containerized) planned for full end-to-end demo.
 
 ---
 
@@ -121,14 +121,12 @@ See `examples/consuming-pipeline.yml` and `examples/sample-app/azure-pipelines.y
 
 ## Next Steps (How We're Building This)
 
-This is an active portfolio project. Current priorities:
+This is an active portfolio project. Core templates are complete. Next priorities:
 
-1. ✅ Governance extends base template
-2. Build & Test template (with .NET 8 caching, test reporting, publish)
-3. Security template (SBOM generation + Trivy/container scan + digest capture)
-4. Deploy template (Container Apps primary + Azure App Service secondary)
-5. Polish README, architecture diagram, and full documentation
-6. Add validation pipeline that tests the templates themselves
+1. Polish documentation (WIF setup guide, architecture diagram)
+2. Add minimal .NET 8 sample app for end-to-end demonstration
+3. Add self-validation pipeline for the templates
+4. Future: AKS/Helm support, more advanced release strategies
 
 ---
 
