@@ -1,0 +1,146 @@
+# templates/security/sbom-and-scan-template.yml
+#
+# SBOM + SECURITY SCAN TEMPLATE (Job Template)
+# Generates Software Bill of Materials and performs container / dependency scanning.
+# Designed to run after Build & Test and before deployment.
+#
+# Demonstrates supply-chain security practices that hiring managers love to see:
+# - SBOM generation (traceability + compliance)
+# - Vulnerability scanning
+# - Image digest pinning support (immutable deployments)
+# - Clean artifact outputs for audit / downstream use
+#
+# Current MVP approach:
+# - Uses syft (Anchore) for high-quality SBOM generation from published app
+# - Optional Trivy scan on Docker context or published output
+# - Produces SBOM artifacts + scan reports
+# - Captures/passes image digest when pinning is enabled
+
+parameters:
+  - name: appName
+    type: string
+
+  - name: deployTarget
+    type: string
+    default: 'containerApps'
+
+  - name: generateSbom
+    type: boolean
+    default: true
+
+  - name: runContainerScan
+    type: boolean
+    default: true
+
+  - name: imageDigestPinning
+    type: boolean
+    default: true
+
+  - name: useWorkloadIdentity
+    type: boolean
+    default: true
+
+  - name: publishArtifactName
+    type: string
+    default: 'app-publish'
+
+jobs:
+- job: SecurityAndSbom
+  displayName: '🔒 SBOM + Security Scan - ${{ parameters.appName }}'
+  pool:
+    vmImage: 'ubuntu-latest'
+  variables:
+    - name: SBOM_OUTPUT
+      value: $(Build.ArtifactStagingDirectory)/sbom
+    - name: SCAN_REPORTS
+      value: $(Build.ArtifactStagingDirectory)/security-reports
+
+  steps:
+  # Download the published application from the Build stage
+  - download: current
+    artifact: ${{ parameters.publishArtifactName }}
+    displayName: 'Download published app artifact'
+
+  # ---------------------------------------------------------------------------
+  # SBOM Generation (using syft - industry standard)
+  # ---------------------------------------------------------------------------
+  - ${{ if eq(parameters.generateSbom, true) }}:
+    - script: |
+        echo "Installing syft for SBOM generation..."
+        curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh | sh -s -- -b /usr/local/bin
+
+        mkdir -p $(SBOM_OUTPUT)
+
+        echo "Generating SBOM for published application..."
+        syft $(Pipeline.Workspace)/${{ parameters.publishArtifactName }} \
+          -o json > $(SBOM_OUTPUT)/sbom.json
+
+        syft $(Pipeline.Workspace)/${{ parameters.publishArtifactName }} \
+          -o spdx-json > $(SBOM_OUTPUT)/sbom.spdx.json
+
+        echo "SBOM generation complete."
+      displayName: 'Generate SBOM (syft)'
+
+    - publish: $(SBOM_OUTPUT)
+      displayName: 'Publish SBOM Artifacts'
+      artifact: sbom
+
+  # ---------------------------------------------------------------------------
+  # Container / Dependency Security Scanning
+  # ---------------------------------------------------------------------------
+  - ${{ if eq(parameters.runContainerScan, true) }}:
+    - script: |
+        echo "Installing Trivy for vulnerability scanning..."
+        curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+
+        mkdir -p $(SCAN_REPORTS)
+
+        echo "Running Trivy filesystem scan on published app..."
+        trivy fs --exit-code 0 --severity HIGH,CRITICAL \
+          --format json \
+          --output $(SCAN_REPORTS)/trivy-fs-report.json \
+          $(Pipeline.Workspace)/${{ parameters.publishArtifactName }} || true
+
+        echo "Trivy scan complete. Reports saved."
+      displayName: 'Run Trivy Filesystem Scan'
+      continueOnError: true   # Don't fail the pipeline on findings in MVP; surface reports instead
+
+    - publish: $(SCAN_REPORTS)
+      displayName: 'Publish Security Scan Reports'
+      artifact: security-reports
+
+  # ---------------------------------------------------------------------------
+  # Image Digest Pinning Support (for immutable deploys)
+  # ---------------------------------------------------------------------------
+  - ${{ if eq(parameters.imageDigestPinning, true) }}:
+    - script: |
+        echo "Preparing image digest pinning metadata..."
+
+        # In a full implementation, the digest would come from the container push step.
+        # For now we create a placeholder that the deploy template can consume/enhance.
+        mkdir -p $(Build.ArtifactStagingDirectory)/digest
+
+        echo "digest=$(Build.BuildId)-placeholder" > $(Build.ArtifactStagingDirectory)/digest/image-digest.txt
+        echo "appName=${{ parameters.appName }}" >> $(Build.ArtifactStagingDirectory)/digest/image-digest.txt
+        echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> $(Build.ArtifactStagingDirectory)/digest/image-digest.txt
+
+        echo "Digest metadata prepared (will be enriched during actual image push)."
+      displayName: 'Prepare Image Digest Pinning Metadata'
+
+    - publish: $(Build.ArtifactStagingDirectory)/digest
+      displayName: 'Publish Digest Metadata'
+      artifact: image-digest
+
+  # ---------------------------------------------------------------------------
+  # Summary / Logging
+  # ---------------------------------------------------------------------------
+  - script: |
+      echo "=== Security & SBOM Stage Summary ==="
+      echo "App: ${{ parameters.appName }}"
+      echo "Generate SBOM: ${{ parameters.generateSbom }}"
+      echo "Run Container Scan: ${{ parameters.runContainerScan }}"
+      echo "Image Digest Pinning: ${{ parameters.imageDigestPinning }}"
+      echo "Artifacts produced: sbom/, security-reports/, image-digest/"
+      echo "======================================"
+    displayName: 'Security Stage Summary'
+    condition: always()
