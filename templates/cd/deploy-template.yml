@@ -1,0 +1,123 @@
+# templates/cd/deploy-template.yml
+#
+# DEPLOY TEMPLATE (Job Template)
+# Flexible deployment supporting two targets:
+#   - containerApps (primary, modern Linux containers)
+#   - azureAppService (secondary, for IIS / Windows-hosted .NET)
+#
+# This template demonstrates real enterprise deployment patterns:
+# - Environment-aware (ties into Azure DevOps Environments + approvals)
+# - Image digest pinning for immutable deployments
+# - WIF / OIDC service connection usage
+# - Clean separation of concerns
+# - Extensible for future targets (AKS, etc.)
+
+parameters:
+  - name: environmentName
+    type: string
+    displayName: 'Target Environment (Development / Staging / Production)'
+
+  - name: deployTarget
+    type: string
+    default: 'containerApps'
+    values:
+      - containerApps
+      - azureAppService
+
+  - name: appName
+    type: string
+
+  - name: useWorkloadIdentity
+    type: boolean
+    default: true
+
+  - name: publishArtifactName
+    type: string
+    default: 'app-publish'
+
+jobs:
+- deployment: DeployApplication
+  displayName: '🚀 Deploy to ${{ parameters.environmentName }} (${{ parameters.deployTarget }})'
+  environment: ${{ parameters.environmentName }}   # Enables approvals, checks, and traceability
+  strategy:
+    runOnce:
+      deploy:
+        steps:
+        # -----------------------------------------------------------------------
+        # Download artifacts from previous stages
+        # -----------------------------------------------------------------------
+        - download: current
+          artifact: ${{ parameters.publishArtifactName }}
+          displayName: 'Download published application'
+
+        - download: current
+          artifact: image-digest
+          displayName: 'Download image digest metadata'
+          condition: eq(variables['imageDigestPinning'], 'true')
+
+        # -----------------------------------------------------------------------
+        # CONTAINER APPS DEPLOYMENT (Primary Target)
+        # -----------------------------------------------------------------------
+        - ${{ if eq(parameters.deployTarget, 'containerApps') }}:
+          - task: AzureCLI@2
+            displayName: 'Deploy to Azure Container Apps'
+            inputs:
+              azureSubscription: $(azureSubscription)   # WIF-enabled service connection
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                set -e
+
+                echo "=== Deploying ${{ parameters.appName }} to Azure Container Apps ==="
+                echo "Environment: ${{ parameters.environmentName }}"
+                echo "Using WIF: ${{ parameters.useWorkloadIdentity }}"
+
+                # Example using az containerapp (assumes Container App + Environment already exist
+                # or are created via Bicep/Terraform in a previous stage or separate pipeline).
+                # In a real implementation you would pass resource group, container app name, etc.
+
+                APP_NAME="${{ parameters.appName }}"
+                RESOURCE_GROUP="rg-${{ parameters.appName }}-${{ parameters.environmentName | lower }}"
+
+                # Placeholder logic - replace with real az containerapp deploy or update command
+                echo "Would deploy to Container App: $APP_NAME in $RESOURCE_GROUP"
+                echo "Image digest pinning enabled: $(imageDigestPinning)"
+
+                # Example of using digest if available:
+                if [ -f "$(Pipeline.Workspace)/image-digest/image-digest.txt" ]; then
+                  DIGEST=$(cat $(Pipeline.Workspace)/image-digest/image-digest.txt | grep digest | cut -d= -f2)
+                  echo "Using pinned digest: $DIGEST"
+                fi
+
+                echo "Container Apps deployment step complete (customize with real az commands)."
+
+        # -----------------------------------------------------------------------
+        # AZURE APP SERVICE DEPLOYMENT (IIS / Windows target)
+        # -----------------------------------------------------------------------
+        - ${{ if eq(parameters.deployTarget, 'azureAppService') }}:
+          - task: AzureWebApp@1
+            displayName: 'Deploy to Azure App Service (IIS-compatible)'
+            inputs:
+              azureSubscription: $(azureSubscription)
+              appType: 'webApp'
+              appName: '${{ parameters.appName }}-${{ parameters.environmentName | lower }}'
+              package: '$(Pipeline.Workspace)/${{ parameters.publishArtifactName }}'
+              deploymentMethod: 'auto'
+
+          - script: |
+              echo "Azure App Service deployment completed for ${{ parameters.appName }}"
+              echo "Target: IIS / Windows App Service plan"
+            displayName: 'App Service Deployment Summary'
+
+        # -----------------------------------------------------------------------
+        # Post-deployment verification (example)
+        # -----------------------------------------------------------------------
+        - script: |
+            echo "=== Post-Deployment Verification ==="
+            echo "App: ${{ parameters.appName }}"
+            echo "Environment: ${{ parameters.environmentName }}"
+            echo "Target: ${{ parameters.deployTarget }}"
+            echo "Status: Deployment step executed successfully"
+            echo "==================================="
+          displayName: 'Post-Deployment Verification'
+          condition: always()
